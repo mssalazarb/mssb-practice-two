@@ -1,0 +1,90 @@
+---
+# Configures the Debian 12 VM created by Terraform: installs Podman, opens
+# the host firewall, logs in to the ACR and runs the webapp container
+# (Nginx image with TLS + Basic Auth baked in) as a systemd service that
+# survives reboots and can be started/stopped like any other unit.
+#
+# Deliberately avoids the command/shell/script modules: package management
+# uses "apt", firewall rules use "community.general.ufw", the container
+# lifecycle uses the "containers.podman.*" modules, and the service is
+# managed with "ansible.builtin.systemd".
+- name: Configure Podman host and deploy the web application container
+  hosts: podman_vm
+  become: true
+  vars:
+    container_image: "{{ acr_login_server }}/webapp/nginx:casopractico2"
+    container_name: casopractico2-webapp
+    systemd_unit_path: /etc/systemd/system
+
+  tasks:
+    - name: Update apt package cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install Podman and the host firewall manager
+      ansible.builtin.apt:
+        name:
+          - podman
+          - ufw
+        state: present
+
+    - name: Allow SSH through the host firewall
+      community.general.ufw:
+        rule: allow
+        port: "22"
+        proto: tcp
+
+    - name: Allow HTTPS (the web app) through the host firewall
+      community.general.ufw:
+        rule: allow
+        port: "443"
+        proto: tcp
+
+    - name: Allow HTTP through the host firewall (redirects to HTTPS)
+      community.general.ufw:
+        rule: allow
+        port: "80"
+        proto: tcp
+
+    - name: Enable the firewall with a default-deny incoming policy
+      community.general.ufw:
+        state: enabled
+        policy: deny
+        direction: incoming
+
+    - name: Allow all outgoing traffic
+      community.general.ufw:
+        policy: allow
+        direction: outgoing
+
+    - name: Log in to the Azure Container Registry
+      containers.podman.podman_login:
+        registry: "{{ acr_login_server }}"
+        username: "{{ acr_username }}"
+        password: "{{ acr_password }}"
+
+    - name: Run the webapp container and generate its systemd unit
+      containers.podman.podman_container:
+        name: "{{ container_name }}"
+        image: "{{ container_image }}"
+        state: started
+        ports:
+          - "443:443"
+        generate_systemd:
+          path: "{{ systemd_unit_path }}"
+          names: true
+          restart_policy: always
+          time: 30
+      register: podman_result
+
+    - name: Reload systemd after generating the container unit file
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: podman_result.changed
+
+    - name: Enable and start the webapp systemd service (persists across reboots)
+      ansible.builtin.systemd:
+        name: "container-{{ container_name }}.service"
+        enabled: true
+        state: started

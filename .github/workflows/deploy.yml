@@ -1,0 +1,144 @@
+name: Deploy Caso Practico 2
+
+# Manual trigger only: this workflow provisions real, billable Azure
+# resources (ACR, a VM and an AKS cluster), so it must never run
+# automatically on every push against a student subscription with a
+# limited credit.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  # Non-sensitive settings for the remote Terraform state backend. Override
+  # via repository "Variables" (Settings > Secrets and variables > Actions)
+  # if your bootstrap run used different names.
+  TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP || 'rg-casopractico2-tfstate' }}
+  TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+  TFSTATE_CONTAINER: ${{ vars.TFSTATE_CONTAINER || 'tfstate' }}
+  # Terraform azurerm provider authentication (Service Principal + secret).
+  ARM_CLIENT_ID: ${{ secrets.ARM_CLIENT_ID }}
+  ARM_CLIENT_SECRET: ${{ secrets.ARM_CLIENT_SECRET }}
+  ARM_SUBSCRIPTION_ID: ${{ secrets.ARM_SUBSCRIPTION_ID }}
+  ARM_TENANT_ID: ${{ secrets.ARM_TENANT_ID }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure login (Service Principal)
+        uses: azure/login@v2
+        with:
+          creds: '{"clientId":"${{ secrets.ARM_CLIENT_ID }}","clientSecret":"${{ secrets.ARM_CLIENT_SECRET }}","subscriptionId":"${{ secrets.ARM_SUBSCRIPTION_ID }}","tenantId":"${{ secrets.ARM_TENANT_ID }}"}'
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.13.4"
+
+      - name: Terraform init (remote backend)
+        working-directory: terraform
+        run: |
+          terraform init \
+            -backend-config="resource_group_name=${TFSTATE_RESOURCE_GROUP}" \
+            -backend-config="storage_account_name=${TFSTATE_STORAGE_ACCOUNT}" \
+            -backend-config="container_name=${TFSTATE_CONTAINER}" \
+            -backend-config="key=casopractico2.tfstate"
+
+      - name: Terraform apply
+        working-directory: terraform
+        env:
+          TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+        run: terraform apply -auto-approve
+
+      - name: Capture Terraform outputs
+        id: tf_outputs
+        working-directory: terraform
+        run: |
+          ACR_LOGIN_SERVER=$(terraform output -raw acr_login_server)
+          ACR_USERNAME=$(terraform output -raw acr_admin_username)
+          ACR_PASSWORD=$(terraform output -raw acr_admin_password)
+          VM_PUBLIC_IP=$(terraform output -raw vm_public_ip)
+          VM_ADMIN_USER=$(terraform output -raw vm_admin_username)
+          AKS_NAME=$(terraform output -raw aks_name)
+          AKS_RESOURCE_GROUP=$(terraform output -raw aks_resource_group)
+
+          # Mask sensitive values so they never appear in plain text in the log.
+          echo "::add-mask::${ACR_PASSWORD}"
+
+          {
+            echo "acr_login_server=${ACR_LOGIN_SERVER}"
+            echo "acr_username=${ACR_USERNAME}"
+            echo "vm_public_ip=${VM_PUBLIC_IP}"
+            echo "vm_admin_user=${VM_ADMIN_USER}"
+            echo "aks_name=${AKS_NAME}"
+            echo "aks_resource_group=${AKS_RESOURCE_GROUP}"
+          } >> "$GITHUB_OUTPUT"
+
+          # Sensitive values travel through the environment only, never
+          # through step outputs.
+          echo "ACR_PASSWORD=${ACR_PASSWORD}" >> "$GITHUB_ENV"
+
+      - name: Docker login to ACR
+        run: |
+          echo "${ACR_PASSWORD}" | docker login "${{ steps.tf_outputs.outputs.acr_login_server }}" \
+            --username "${{ steps.tf_outputs.outputs.acr_username }}" --password-stdin
+
+      - name: Build and push the webapp image (Podman/Nginx)
+        run: |
+          docker build \
+            --build-arg BASIC_AUTH_USER=student \
+            --build-arg BASIC_AUTH_PASSWORD="${{ secrets.WEBAPP_BASIC_AUTH_PASSWORD || 'CasoPractico2!' }}" \
+            -t "${{ steps.tf_outputs.outputs.acr_login_server }}/webapp/nginx:casopractico2" \
+            docker/webapp
+          docker push "${{ steps.tf_outputs.outputs.acr_login_server }}/webapp/nginx:casopractico2"
+
+      - name: Build and push the flaskapp image (AKS)
+        run: |
+          docker build \
+            -t "${{ steps.tf_outputs.outputs.acr_login_server }}/flaskapp/app:casopractico2" \
+            docker/flaskapp
+          docker push "${{ steps.tf_outputs.outputs.acr_login_server }}/flaskapp/app:casopractico2"
+
+      - name: Write the AKS kubeconfig
+        working-directory: terraform
+        run: terraform output -raw aks_kube_config > "${{ runner.temp }}/kubeconfig"
+
+      - name: Write the VM SSH private key
+        run: |
+          install -m 600 /dev/null "${{ runner.temp }}/vm_ssh_key"
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > "${{ runner.temp }}/vm_ssh_key"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Ansible and required Python/collections dependencies
+        run: |
+          pip install --disable-pip-version-check "ansible-core>=2.16" kubernetes
+          ansible-galaxy collection install -r ansible/requirements.yml
+
+      - name: Run Ansible (Podman VM + AKS application)
+        working-directory: ansible
+        env:
+          VM_PUBLIC_IP: ${{ steps.tf_outputs.outputs.vm_public_ip }}
+          VM_ADMIN_USER: ${{ steps.tf_outputs.outputs.vm_admin_user }}
+          SSH_PRIVATE_KEY_FILE: ${{ runner.temp }}/vm_ssh_key
+          ACR_LOGIN_SERVER: ${{ steps.tf_outputs.outputs.acr_login_server }}
+          ACR_USERNAME: ${{ steps.tf_outputs.outputs.acr_username }}
+          ACR_PASSWORD: ${{ env.ACR_PASSWORD }}
+          KUBECONFIG: ${{ runner.temp }}/kubeconfig
+        run: ./deploy.sh
+
+      - name: Deployment summary
+        run: |
+          echo "### Caso Practico 2 - Deployment summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- ACR: ${{ steps.tf_outputs.outputs.acr_login_server }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Podman VM: https://${{ steps.tf_outputs.outputs.vm_public_ip }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- AKS cluster: ${{ steps.tf_outputs.outputs.aks_name }} (resource group ${{ steps.tf_outputs.outputs.aks_resource_group }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Flask app public IP: see the 'Show the public endpoint of the application' Ansible task above" >> "$GITHUB_STEP_SUMMARY"

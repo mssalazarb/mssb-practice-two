@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: flaskapp-data
+  namespace: {{ k8s_namespace }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ pvc_storage_class }}
+  resources:
+    requests:
+      storage: {{ pvc_size }}

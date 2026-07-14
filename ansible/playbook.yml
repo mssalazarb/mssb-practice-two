@@ -1,0 +1,6 @@
+---
+# Top-level entry point: imports both plays required by the assignment.
+# Run via ./deploy.sh (which prepares the inventory and required variables),
+# or directly with: ansible-playbook playbook.yml --extra-vars "..."
+- import_playbook: podman-vm.yml
+- import_playbook: aks-app.yml

@@ -1,0 +1,12 @@
+---
+# Ansible collections required by the playbooks in this directory.
+# Install with: ansible-galaxy collection install -r requirements.yml
+collections:
+  - name: containers.podman
+    version: ">=1.10.0"
+  - name: kubernetes.core
+    version: ">=3.0.0"
+  - name: ansible.posix
+    version: ">=1.5.0"
+  - name: community.general
+    version: ">=8.0.0"

@@ -1,0 +1,31 @@
+# Terraform
+terraform/.terraform/
+terraform/bootstrap/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+terraform.tfvars
+!terraform.tfvars.example
+
+# Ansible
+ansible/hosts
+!ansible/hosts.example
+*.retry
+kubeconfig*
+
+# Secrets / certs generated locally (images bake their own at build time)
+docker/webapp/certs/*.key
+docker/webapp/certs/*.crt
+docker/webapp/certs/.htpasswd
+*.pem
+
+# OS / editor
+.DS_Store
+.vscode/
+*.swp
+
+# Assignment source material (not part of the public solution repo)
+act_2.docx
+caso_practico2_guia_apoyo.pdf

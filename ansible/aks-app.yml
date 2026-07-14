@@ -1,0 +1,66 @@
+---
+# Deploys the second application (Flask + SQLite) on the AKS cluster created
+# by Terraform, using a different image than the Podman VM (flaskapp/app
+# instead of webapp/nginx), an explicit imagePullSecret for the ACR, and a
+# PersistentVolumeClaim for storage that survives pod restarts.
+#
+# Runs against the local control node (GitHub Actions runner) using the
+# kubeconfig produced from the Terraform output "aks_kube_config"; every
+# resource is applied through kubernetes.core.k8s (no kubectl shell calls).
+- name: Deploy the persistent Flask application on AKS
+  hosts: k8s_control
+  gather_facts: false
+  vars:
+    k8s_namespace: casopractico2
+    app_image: "{{ acr_login_server }}/flaskapp/app:casopractico2"
+    pvc_storage_class: managed-csi
+    pvc_size: 1Gi
+    container_port: 5000
+    service_port: 80
+
+  tasks:
+    - name: Create the application namespace
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/namespace.yaml.j2') }}"
+
+    - name: Configure ACR pull credentials as a Kubernetes secret
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/secret-acr.yaml.j2') }}"
+
+    - name: Create the persistent volume claim for the application
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/pvc.yaml.j2') }}"
+
+    - name: Deploy the Flask application
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/deployment.yaml.j2') }}"
+
+    - name: Expose the application via a public LoadBalancer service
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: present
+        definition: "{{ lookup('template', 'templates/service.yaml.j2') }}"
+
+    - name: Wait until the LoadBalancer service gets a public IP
+      kubernetes.core.k8s_info:
+        kubeconfig: "{{ kubeconfig_path }}"
+        kind: Service
+        namespace: "{{ k8s_namespace }}"
+        name: flaskapp
+      register: flaskapp_service
+      until: >
+        flaskapp_service.resources[0].status.loadBalancer.ingress is defined
+      retries: 30
+      delay: 20
+
+    - name: Show the public endpoint of the application
+      ansible.builtin.debug:
+        msg: "Flask app available at: http://{{ flaskapp_service.resources[0].status.loadBalancer.ingress[0].ip }}"

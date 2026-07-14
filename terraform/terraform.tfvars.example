@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars (gitignored) for local runs, or set the
+# equivalent TF_VAR_* environment variables / -var flags in CI.
+
+prefix         = "casopractico2"
+location       = "westeurope"
+admin_username = "azureuser"
+
+# Paste the CONTENTS of your public key (e.g. `cat ~/.ssh/id_ed25519.pub`).
+# Generate a dedicated key pair for this project, do not reuse a personal one:
+#   ssh-keygen -t ed25519 -f ./casopractico2_key -C "casopractico2"
+ssh_public_key = "ssh-ed25519 AAAA... casopractico2"
+
+vm_size          = "Standard_B1s"
+aks_node_vm_size = "Standard_B2s"
+aks_node_count   = 1
+acr_sku          = "Basic"
